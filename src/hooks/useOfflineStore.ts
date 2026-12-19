@@ -23,11 +23,15 @@ import {
   AuditLogEntry,
   Participant,
   PARTICIPANTS,
+  isParticipant,
+  shareInSGD,
   convertToSGD,
   DisplayCurrency,
   formatDisplayCurrency,
 } from '@/types/expense';
 import { useToast } from '@/hooks/use-toast';
+import { supabase } from '@/integrations/supabase/client';
+import { loadExchangeRates } from '@/lib/exchangeRates';
 
 export function useOfflineStore() {
   const [isInitialized, setIsInitialized] = useState(false);
@@ -43,6 +47,7 @@ export function useOfflineStore() {
       try {
         await initializeDatabase();
         setIsInitialized(true);
+        loadExchangeRates().catch((err) => console.error('Exchange rate load failed:', err));
 
         // Initial sync from remote if online
         if (navigator.onLine) {
@@ -68,6 +73,28 @@ export function useOfflineStore() {
 
     return unsubscribe;
   }, [toast]);
+
+  // Live updates: pull from Supabase whenever anyone changes data
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedulePull = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        syncFromRemote().catch((err) => console.error('Realtime pull failed:', err));
+      }, 300);
+    };
+
+    const channel = supabase
+      .channel('offline-store-changes')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'transactions' }, schedulePull)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'audit_log' }, schedulePull)
+      .subscribe();
+
+    return () => {
+      clearTimeout(timer);
+      supabase.removeChannel(channel);
+    };
+  }, []);
 
   // Online/offline event handlers
   useEffect(() => {
@@ -143,6 +170,7 @@ export function useOfflineStore() {
         type: 'create',
         table: 'audit_log',
         payload: {
+          id: auditId,
           action,
           transaction_id: transactionId,
           performed_by: performedBy,
@@ -196,6 +224,7 @@ export function useOfflineStore() {
         type: 'create',
         table: 'transactions',
         payload: {
+          id: tempId,
           sender: transaction.sender,
           amount_paid: transaction.amountPaid,
           currency: transaction.currency,
@@ -239,7 +268,15 @@ export function useOfflineStore() {
 
       const amountPaid = updates.amountPaid ?? existing.amountPaid;
       const currency = updates.currency ?? existing.currency;
-      const amountInSGD = convertToSGD(amountPaid, currency);
+      // Keep the SGD value locked at the rate used when the expense was added,
+      // unless the amount or currency actually changed.
+      const amountInSGD =
+        amountPaid === existing.amountPaid && currency === existing.currency
+          ? existing.amountInSGD
+          : convertToSGD(amountPaid, currency);
+      const splitType = updates.splitType ?? existing.splitType;
+      const itemizedData =
+        splitType === 'itemized' ? updates.itemizedData ?? existing.itemizedData : undefined;
       const now = Date.now();
 
       // Build changes for audit log
@@ -265,7 +302,8 @@ export function useOfflineStore() {
         amountInSGD,
         receivers: updates.receivers ?? existing.receivers,
         splits: updates.splits ?? existing.splits,
-        splitType: updates.splitType ?? existing.splitType,
+        splitType,
+        itemizedData,
         category: updates.category ?? existing.category,
         description: updates.description ?? existing.description,
         date: updates.date?.toISOString() ?? existing.date,
@@ -299,6 +337,12 @@ export function useOfflineStore() {
           description: updates.description,
           date: updates.date?.toISOString().split('T')[0],
           is_pre_trip: updates.isPreTrip,
+          // Only touch itemized_data when this expense is or was itemized.
+          ...(splitType === 'itemized'
+            ? { itemized_data: itemizedData ?? null }
+            : existing.itemizedData
+              ? { itemized_data: null }
+              : {}),
         },
       });
 
@@ -349,42 +393,34 @@ export function useOfflineStore() {
   );
 
   const calculateNetBalances = useCallback((): NetBalance[] => {
-    const balances: Record<Participant, number> = {
-      Sai: 0,
-      Kyusik: 0,
-      Ric: 0,
+    const balances = Object.fromEntries(PARTICIPANTS.map((p) => [p, 0])) as Record<Participant, number>;
+    // Ignore names that aren't on the current trip list (e.g. old data).
+    const credit = (p: Participant, amount: number) => {
+      if (isParticipant(p)) balances[p] += amount;
     };
 
     transactions.forEach((transaction) => {
-      const { sender, amountInSGD, receivers, splits, splitType, currency } = transaction;
+      const { sender, amountInSGD, amountPaid, receivers, splits, splitType } = transaction;
 
-      balances[sender] += amountInSGD;
+      credit(sender, amountInSGD);
 
       if (splitType === 'equal') {
+        if (receivers.length === 0) return;
         const perPerson = amountInSGD / receivers.length;
-        receivers.forEach((receiver) => {
-          balances[receiver] -= perPerson;
-        });
-      } else if (splitType === 'unequal') {
-        splits.forEach((split) => {
-          if (split.amount !== undefined) {
-            const splitAmountInSGD = convertToSGD(split.amount, currency);
-            balances[split.participant] -= splitAmountInSGD;
-          }
-        });
+        receivers.forEach((receiver) => credit(receiver, -perPerson));
       } else if (splitType === 'percentage') {
         splits.forEach((split) => {
           if (split.percentage !== undefined) {
-            const amount = (amountInSGD * split.percentage) / 100;
-            balances[split.participant] -= amount;
+            credit(split.participant, -(amountInSGD * split.percentage) / 100);
           }
         });
-      } else if (splitType === 'itemized') {
-        // Same logic as 'unequal' - splits already contain computed amounts
+      } else {
+        // 'unequal' and 'itemized': splits hold amounts in the original
+        // currency. Take each share as a fraction of the stored SGD total so
+        // shares add up exactly and don't move with exchange rates.
         splits.forEach((split) => {
           if (split.amount !== undefined) {
-            const splitAmountInSGD = convertToSGD(split.amount, currency);
-            balances[split.participant] -= splitAmountInSGD;
+            credit(split.participant, -shareInSGD(split.amount, amountPaid, amountInSGD));
           }
         });
       }
@@ -492,7 +528,7 @@ export function useOfflineStore() {
     transactions
       .filter((t) => t.category !== 'Payment')
       .forEach((t) => {
-        const dateKey = t.date.toISOString().split('T')[0];
+        const dateKey = t.date.toISOString().split('T')[0]; // dates are stored as UTC midnight
         totals[dateKey] = (totals[dateKey] || 0) + t.amountInSGD;
       });
     return Object.entries(totals)
@@ -510,14 +546,10 @@ export function useOfflineStore() {
   }, [transactions]);
 
   const getPaymentsByPerson = useCallback(() => {
-    const payments: Record<Participant, number> = {
-      Sai: 0,
-      Kyusik: 0,
-      Ric: 0,
-    };
+    const payments = Object.fromEntries(PARTICIPANTS.map((p) => [p, 0])) as Record<Participant, number>;
 
     transactions
-      .filter((t) => t.category !== 'Payment')
+      .filter((t) => t.category !== 'Payment' && isParticipant(t.sender))
       .forEach((t) => {
         payments[t.sender] += t.amountInSGD;
       });

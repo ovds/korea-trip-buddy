@@ -45,10 +45,11 @@ import {
   CURRENCY_SYMBOLS,
   convertToSGD,
   ItemizedSplitData,
+  toLocalDateString,
 } from '@/types/expense';
 
 const formSchema = z.object({
-  sender: z.enum(['Sai', 'Kyusik', 'Ric'] as const),
+  sender: z.enum(PARTICIPANTS),
   amountPaid: z.coerce.number().positive('Amount must be positive'),
   currency: z.enum(['SGD', 'USD', 'KRW'] as const),
   category: z.enum(['Accommodation', 'Transport', 'Food & Drink', 'Activities', 'Shopping', 'Other'] as const),
@@ -85,7 +86,7 @@ export const AddExpenseForm = ({ onAddTransaction, onUpdateTransaction, editTran
       currency: 'KRW',
       category: 'Food & Drink',
       description: '',
-      date: new Date().toISOString().split('T')[0],
+      date: toLocalDateString(),
       isPreTrip: false,
     },
   });

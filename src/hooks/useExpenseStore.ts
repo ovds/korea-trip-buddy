@@ -313,11 +313,7 @@ export const useExpenseStore = () => {
   }, [transactions, addAuditEntry, toast]);
 
   const calculateNetBalances = useCallback((): NetBalance[] => {
-    const balances: Record<Participant, number> = {
-      'Sai': 0,
-      'Kyusik': 0,
-      'Ric': 0,
-    };
+    const balances = Object.fromEntries(PARTICIPANTS.map((p) => [p, 0])) as Record<Participant, number>;
 
     transactions.forEach(transaction => {
       const { sender, amountInSGD, receivers, splits, splitType, currency } = transaction;
