@@ -30,14 +30,15 @@ import {
 import {
   Participant,
   PARTICIPANTS,
+  toLocalDateString,
   Transaction,
   CURRENCY_SYMBOLS,
   convertToSGD,
 } from '@/types/expense';
 
 const formSchema = z.object({
-  from: z.enum(['Sai', 'Kyusik', 'Ric'] as const),
-  to: z.enum(['Sai', 'Kyusik', 'Ric'] as const),
+  from: z.enum(PARTICIPANTS),
+  to: z.enum(PARTICIPANTS),
   amount: z.coerce.number().positive('Amount must be positive'),
   currency: z.enum(['SGD', 'USD', 'KRW'] as const),
   date: z.string(),
@@ -59,7 +60,7 @@ export const AddPaymentForm = ({ onAddPayment, currentUser }: AddPaymentFormProp
   // Get a default "to" that's different from currentUser
   const getDefaultTo = (): Participant => {
     const others = PARTICIPANTS.filter(p => p !== currentUser);
-    return others[0] || 'Kyusik';
+    return others[0] || PARTICIPANTS[1];
   };
 
   const form = useForm<FormValues>({
@@ -69,7 +70,7 @@ export const AddPaymentForm = ({ onAddPayment, currentUser }: AddPaymentFormProp
       to: getDefaultTo(),
       amount: 0,
       currency: 'KRW',
-      date: new Date().toISOString().split('T')[0],
+      date: toLocalDateString(),
     },
   });
 

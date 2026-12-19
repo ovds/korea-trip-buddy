@@ -25,7 +25,7 @@ npm run preview  # Preview production build
 
 ## Architecture Overview
 
-This is an expense tracking app for group trips with real-time collaboration via Supabase. It tracks shared expenses among 3 participants: Sai, Kyusik, and Ric.
+This is an expense tracking app for group trips with real-time collaboration via Supabase. It tracks shared expenses among 7 participants: Sai, Varsaah, Jayden, Naomi, Sayli, Prabha, Daniel (`PARTICIPANTS` in `src/types/expense.ts` is the single source of truth).
 
 ### Single-Page Tab Navigation
 
@@ -81,16 +81,15 @@ Sync status values: `'synced' | 'pending' | 'conflict'`
 - **Input currencies**: SGD (Singapore Dollar), USD (US Dollar), KRW (South Korean Won)
 - **Base currency**: SGD - all amounts normalized to SGD for storage and calculations
 - **Display currencies**: SGD, USD, KRW (user selects via header dropdown)
-- **Exchange rates**: Constants in `src/types/expense.ts`
-  - 1 SGD = 0.79 USD, 1 SGD = 1149.60 KRW
-  - `CURRENCY_TO_SGD` and `SGD_TO_CURRENCY` lookup tables
+- **Exchange rates**: Live rates loaded by `src/lib/exchangeRates.ts` (open.er-api.com, cached 12h in localStorage), falling back to `FALLBACK_SGD_TO_CURRENCY` in `src/types/expense.ts`
+  - `amountInSGD` is locked at the rate used when the expense was saved; balances derive split shares from it (`shareInSGD`), so they never drift with rates
 - **Conversion functions**: `convertToSGD()`, `convertSGDToDisplay()`, `formatDisplayCurrency()`
 - Splits are stored in original currency, converted during balance calculations
 
 ### Key Type Definitions
 
 `src/types/expense.ts` contains:
-- `Participant`: Union type of 3 trip members (Sai, Kyusik, Ric)
+- `Participant`: Union type derived from `PARTICIPANTS` (7 trip members)
 - `Currency`: Input currencies (SGD, USD, KRW)
 - `DisplayCurrency`: View currencies (SGD, USD, KRW)
 - `Category`: Expense categories including special 'Payment' type

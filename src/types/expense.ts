@@ -1,6 +1,9 @@
-export type Participant = 'Sai' | 'Kyusik' | 'Ric';
+export const PARTICIPANTS = ['Sai', 'Varsaah', 'Jayden', 'Naomi', 'Sayli', 'Prabha', 'Daniel'] as const;
 
-export const PARTICIPANTS: Participant[] = ['Sai', 'Kyusik', 'Ric'];
+export type Participant = (typeof PARTICIPANTS)[number];
+
+export const isParticipant = (value: unknown): value is Participant =>
+  typeof value === 'string' && (PARTICIPANTS as readonly string[]).includes(value);
 
 // Input currencies (what users can enter expenses in)
 export type Currency = 'SGD' | 'USD' | 'KRW';
@@ -10,20 +13,32 @@ export type DisplayCurrency = 'SGD' | 'USD' | 'KRW';
 
 export const DISPLAY_CURRENCIES: DisplayCurrency[] = ['SGD', 'USD', 'KRW'];
 
-// Exchange rates TO SGD (base currency)
-// 1 SGD = 0.79 USD → 1 USD = 1/0.79 SGD ≈ 1.2658 SGD
-// 1 SGD = 1149.60 KRW → 1 KRW = 1/1149.60 SGD ≈ 0.00087 SGD
-export const CURRENCY_TO_SGD: Record<DisplayCurrency, number> = {
-  'SGD': 1,
-  'USD': 1 / 0.79,      // ~1.2658
-  'KRW': 1 / 1149.60,   // ~0.00087
-};
-
-// Exchange rates FROM SGD
-export const SGD_TO_CURRENCY: Record<DisplayCurrency, number> = {
+// Fallback exchange rates FROM SGD (1 SGD = X). Replaced at runtime by live
+// rates when available (see src/lib/exchangeRates.ts).
+export const FALLBACK_SGD_TO_CURRENCY: Record<DisplayCurrency, number> = {
   'SGD': 1,
   'USD': 0.79,
   'KRW': 1149.60,
+};
+
+// Live-updatable rate table. Mutated in place by setExchangeRates() so every
+// importer sees current values.
+export const SGD_TO_CURRENCY: Record<DisplayCurrency, number> = { ...FALLBACK_SGD_TO_CURRENCY };
+
+export const CURRENCY_TO_SGD: Record<DisplayCurrency, number> = {
+  'SGD': 1,
+  'USD': 1 / FALLBACK_SGD_TO_CURRENCY.USD,
+  'KRW': 1 / FALLBACK_SGD_TO_CURRENCY.KRW,
+};
+
+export const setExchangeRates = (rates: Partial<Record<DisplayCurrency, number>>): void => {
+  (Object.keys(rates) as DisplayCurrency[]).forEach((c) => {
+    const r = rates[c];
+    if (c !== 'SGD' && typeof r === 'number' && Number.isFinite(r) && r > 0) {
+      SGD_TO_CURRENCY[c] = r;
+      CURRENCY_TO_SGD[c] = 1 / r;
+    }
+  });
 };
 
 export const CURRENCY_SYMBOLS: Record<DisplayCurrency, string> = {
@@ -122,17 +137,10 @@ export interface AuditLogEntry {
   details: string;
 }
 
-// Exchange rate: 1 USD = 1.2658 SGD (i.e. 1 SGD = 0.79 USD)
-export const USD_TO_SGD_RATE = 1 / 0.79;
-// Exchange rate: 1 KRW = 0.00087 SGD (i.e. 1 SGD = 1149.60 KRW)
-export const KRW_TO_SGD_RATE = 1 / 1149.60;
-
 // Convert any input currency to SGD (base currency for all calculations)
 export const convertToSGD = (amount: number, currency: Currency): number => {
-  if (currency === 'SGD') return amount;
-  if (currency === 'USD') return Number((amount * USD_TO_SGD_RATE).toFixed(2));
-  if (currency === 'KRW') return Number((amount * KRW_TO_SGD_RATE).toFixed(2));
-  return amount; // Fallback
+  const rate = CURRENCY_TO_SGD[currency] ?? 1;
+  return Number((amount * rate).toFixed(2));
 };
 
 export const convertSGDToDisplay = (amountInSGD: number, displayCurrency: DisplayCurrency): number => {
@@ -156,26 +164,43 @@ export const formatDisplayCurrency = (amountInSGD: number, displayCurrency: Disp
   return `${symbol}${Math.abs(converted).toFixed(2)}`;
 };
 
-// Hex colors for participant badges and avatars
+// Hex colors for participant badges, avatars and charts
 export const PARTICIPANT_COLORS: Record<Participant, string> = {
   'Sai': '#8b5cf6',
-  'Kyusik': '#3b82f6',
-  'Ric': '#10b981',
+  'Varsaah': '#3b82f6',
+  'Jayden': '#10b981',
+  'Naomi': '#f59e0b',
+  'Sayli': '#ec4899',
+  'Prabha': '#ef4444',
+  'Daniel': '#14b8a6',
 };
 
 export const getParticipantColor = (participant: Participant): string => {
-  const colors: Record<Participant, string> = {
-    'Sai': 'hsl(var(--chart-1))',
-    'Kyusik': 'hsl(var(--chart-2))',
-    'Ric': 'hsl(var(--chart-3))',
-  };
-  return colors[participant];
+  return PARTICIPANT_COLORS[participant] || '#6b7280';
 };
 
 // Get hex color for use in inline styles
 export const getParticipantHexColor = (participant: Participant): string => {
   return PARTICIPANT_COLORS[participant] || '#6b7280';
 };
+
+// Local calendar date as YYYY-MM-DD (toISOString() would give the UTC date,
+// which is "yesterday" in Korea/Singapore before 8-9am).
+export const toLocalDateString = (date: Date = new Date()): string => {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
+
+// A transaction participant's share of the payment, in SGD. Derived from the
+// stored amountInSGD so shares always add up to the total, whatever the
+// exchange rate is today.
+export const shareInSGD = (
+  splitAmount: number,
+  amountPaid: number,
+  amountInSGD: number
+): number => (amountPaid > 0 ? (splitAmount / amountPaid) * amountInSGD : 0);
 
 export const getParticipantInitials = (participant: Participant): string => {
   return participant.charAt(0).toUpperCase();
